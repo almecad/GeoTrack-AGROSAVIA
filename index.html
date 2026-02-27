@@ -1,0 +1,318 @@
+<!DOCTYPE html>
+<html lang="es">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>GeoTrack AGROSAVIA</title>
+
+    <!-- Leaflet CSS -->
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <link rel="stylesheet" href="style.css">
+
+    <style>
+        /* Ajuste específico para iconos de Leaflet en modo oscuro */
+        .leaflet-tile {
+            filter: brightness(0.6) invert(1) contrast(3) hue-rotate(200deg) brightness(0.3) invert(1);
+        }
+
+        .leaflet-container {
+            background: #121212;
+        }
+    </style>
+</head>
+
+<body>
+
+    <div id="map"></div>
+
+    <div class="accuracy-badge">
+        Precisión: <span id="accuracy-val">--</span> m
+    </div>
+
+    <div class="ui-container">
+        <div class="controls-card">
+            <div class="status-bar">
+                <div class="status-item">
+                    <div id="gps-dot" class="dot"></div>
+                    <span id="gps-status">GPS: Esperando...</span>
+                </div>
+                <div class="status-item">
+                    <span id="coords">0.000, 0.000</span>
+                </div>
+            </div>
+
+            <div class="button-grid">
+                <button id="btn-toggle" class="btn-start">
+                    <i>▶</i><span id="btn-text">Iniciar</span>
+                </button>
+                <button id="btn-poi" class="btn-poi" disabled>
+                    <i>📍</i><span>Punto</span>
+                </button>
+                <button id="btn-finish" class="btn-finish" disabled>
+                    <i>🏁</i><span>Finalizar</span>
+                </button>
+                <button id="btn-export-list" class="btn-export">
+                    <i>📂</i><span>Recorridos</span>
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Overlay Global -->
+    <div class="overlay" id="overlay"></div>
+
+    <!-- Modal POI -->
+    <div class="modal" id="poi-modal">
+        <h3>📍 Guardar Punto</h3>
+        <p style="font-size: 0.8rem; color: var(--text-muted); margin-bottom: 15px;">Capturando ubicación exacta...</p>
+        <textarea id="poi-comment" placeholder="Comentario o nota..." rows="3"></textarea>
+        <label style="display: block; margin-bottom: 8px; font-size: 0.8rem;">Foto (Opcional):</label>
+        <input type="file" id="poi-photo" accept="image/*" capture="environment">
+        <div class="button-grid">
+            <button onclick="closeModals()" style="background: #444;">Cancelar</button>
+            <button onclick="savePOI()" class="btn-poi">Guardar Punto</button>
+        </div>
+    </div>
+
+    <!-- Modal Finalizar -->
+    <div class="modal" id="finish-modal">
+        <h3>🏁 Finalizar Recorrido</h3>
+        <p style="font-size: 0.8rem; color: var(--text-muted); margin-bottom: 15px;">Asigna un nombre para identificar
+            este trabajo.</p>
+        <input type="text" id="track-name" placeholder="Ej: Vereda La Suiza - Lote 1">
+        <div class="button-grid">
+            <button onclick="closeModals()" style="background: #444;">Seguir</button>
+            <button onclick="confirmFinish()" class="btn-finish">Guardar Todo</button>
+        </div>
+    </div>
+
+    <!-- Modal Exportar Lista -->
+    <div class="modal" id="export-modal">
+        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 15px;">
+            <h3>📂 Mis Recorridos</h3>
+            <button onclick="closeModals()" style="width: auto; padding: 5px 10px; background: transparent;">✖</button>
+        </div>
+        <div id="history-container" class="history-list">
+            <!-- Items se cargan dinámicamente -->
+        </div>
+    </div>
+
+    <!-- Scripts -->
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+
+    <script>
+        let map, userMarker, pathLine;
+        let recording = false;
+        let currentTrack = {
+            id: null,
+            name: "",
+            date: "",
+            points: [],
+            pois: []
+        };
+        let watchId = null;
+
+        function initMap() {
+            map = L.map('map', { zoomControl: false, attributionControl: false }).setView([1.2136, -77.2811], 13);
+            L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png').addTo(map);
+            userMarker = L.circleMarker([0, 0], { radius: 8, fillColor: "#3498db", color: "#fff", weight: 2, fillOpacity: 1 }).addTo(map);
+            pathLine = L.polyline([], { color: '#2ecc71', weight: 4 }).addTo(map);
+        }
+
+        function startTracking() {
+            if (!navigator.geolocation) return alert("GPS no soportado");
+            watchId = navigator.geolocation.watchPosition((pos) => {
+                const { latitude, longitude, accuracy } = pos.coords;
+                document.getElementById('accuracy-val').innerText = accuracy.toFixed(1);
+                document.getElementById('coords').innerText = `${latitude.toFixed(5)}, ${longitude.toFixed(5)}`;
+                document.getElementById('gps-dot').classList.add('active');
+
+                const newPos = [latitude, longitude];
+                userMarker.setLatLng(newPos);
+                if (recording) {
+                    currentTrack.points.push(newPos);
+                    pathLine.setLatLngs(currentTrack.points);
+                }
+                map.panTo(newPos);
+            }, null, { enableHighAccuracy: true });
+        }
+
+        // --- BOTONES ---
+
+        document.getElementById('btn-toggle').onclick = function () {
+            if (!recording) {
+                recording = true;
+                this.className = 'btn-stop';
+                document.getElementById('btn-text').innerText = "Pausar";
+                document.getElementById('btn-poi').disabled = false;
+                document.getElementById('btn-finish').disabled = false;
+                currentTrack.points = [];
+                currentTrack.pois = [];
+                pathLine.setLatLngs([]);
+            } else {
+                recording = false;
+                this.className = 'btn-start';
+                document.getElementById('btn-text').innerText = "Reanudar";
+            }
+        };
+
+        document.getElementById('btn-poi').onclick = () => showModal('poi-modal');
+        document.getElementById('btn-finish').onclick = () => showModal('finish-modal');
+        document.getElementById('btn-export-list').onclick = () => {
+            loadHistory();
+            showModal('export-modal');
+        };
+
+        function showModal(id) {
+            document.getElementById('overlay').style.display = 'block';
+            document.getElementById(id).style.display = 'block';
+        }
+
+        function closeModals() {
+            document.querySelectorAll('.modal').forEach(m => m.style.display = 'none');
+            document.getElementById('overlay').style.display = 'none';
+        }
+
+        async function savePOI() {
+            const comment = document.getElementById('poi-comment').value;
+            const photoFile = document.getElementById('poi-photo').files[0];
+            const latlng = userMarker.getLatLng();
+
+            let photoData = null;
+            if (photoFile) {
+                photoData = await toBase64(photoFile);
+            }
+
+            currentTrack.pois.push({
+                lat: latlng.lat,
+                lng: latlng.lng,
+                comment: comment,
+                photo: photoData,
+                time: new Date().toISOString()
+            });
+
+            L.marker([latlng.lat, latlng.lng]).addTo(map).bindPopup(comment || "Punto").openPopup();
+            document.getElementById('poi-comment').value = '';
+            document.getElementById('poi-photo').value = '';
+            closeModals();
+        }
+
+        function confirmFinish() {
+            const name = document.getElementById('track-name').value || "Recorrido sin nombre";
+            currentTrack.name = name;
+            currentTrack.id = Date.now();
+            currentTrack.date = new Date().toLocaleString();
+
+            // Guardar en LocalStorage
+            let history = JSON.parse(localStorage.getItem('geo_history') || "[]");
+            history.push({ ...currentTrack });
+            localStorage.setItem('geo_history', JSON.stringify(history));
+
+            // Reset UI
+            recording = false;
+            document.getElementById('btn-toggle').className = 'btn-start';
+            document.getElementById('btn-text').innerText = "Iniciar";
+            document.getElementById('btn-poi').disabled = true;
+            document.getElementById('btn-finish').disabled = true;
+            pathLine.setLatLngs([]);
+
+            alert("Recorrido guardado localmente.");
+            closeModals();
+        }
+
+        function loadHistory() {
+            const container = document.getElementById('history-container');
+            const history = JSON.parse(localStorage.getItem('geo_history') || "[]");
+            container.innerHTML = history.length ? "" : "<p>No hay recorridos guardados.</p>";
+
+            history.reverse().forEach(item => {
+                const div = document.createElement('div');
+                div.className = 'history-item';
+                div.innerHTML = `
+                    <div class="history-info">
+                        <h4>${item.name}</h4>
+                        <p>${item.date} • ${item.pois.length} puntos</p>
+                    </div>
+                    <button class="btn-small btn-export" onclick="exportToZip(${item.id})">Exportar</button>
+                `;
+                container.appendChild(div);
+            });
+        }
+
+        async function exportToZip(id) {
+            const history = JSON.parse(localStorage.getItem('geo_history') || "[]");
+            const item = history.find(h => h.id === id);
+            if (!item) return;
+
+            const zip = new JSZip();
+            const folder = zip.folder(item.name.replace(/\s+/g, '_'));
+
+            // GeoJSON
+            const geojson = {
+                type: "FeatureCollection",
+                features: [
+                    {
+                        type: "Feature",
+                        geometry: { type: "LineString", coordinates: item.points.map(p => [p[1], p[0]]) },
+                        properties: { nombre: item.name, fecha: item.date }
+                    },
+                    ...item.pois.map((p, i) => ({
+                        type: "Feature",
+                        geometry: { type: "Point", coordinates: [p.lng, p.lat] },
+                        properties: { id: i + 1, comentario: p.comment, hora: p.time, tiene_foto: !!p.photo }
+                    }))
+                ]
+            };
+            folder.file("datos.geojson", JSON.stringify(geojson));
+
+            // Fotos
+            const photoFolder = folder.folder("fotos");
+            item.pois.forEach((p, i) => {
+                if (p.photo) {
+                    const base64Data = p.photo.split(',')[1];
+                    photoFolder.file(`punto_${i + 1}.jpg`, base64Data, { base64: true });
+                }
+            });
+
+            const content = await zip.generateAsync({ type: "blob" });
+            const url = URL.createObjectURL(content);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = `${item.name.replace(/\s+/g, '_')}.zip`;
+            a.click();
+
+            // Compartir (si disponible en móvil)
+            if (navigator.share) {
+                try {
+                    const file = new File([content], `${item.name}.zip`, { type: "application/zip" });
+                    await navigator.share({
+                        files: [file],
+                        title: 'Exportar Recorrido',
+                        text: `Datos de ${item.name}`
+                    });
+                } catch (err) { console.log("Compartir no disponible o cancelado"); }
+            }
+        }
+
+        function toBase64(file) {
+            return new Promise((resolve, reject) => {
+                const reader = new FileReader();
+                reader.readAsDataURL(file);
+                reader.onload = () => resolve(reader.result);
+                reader.onerror = error => reject(error);
+            });
+        }
+
+        window.onload = () => { initMap(); startTracking(); };
+    </script>
+
+    window.onload = () => {
+    initMap();
+    startTracking();
+    };
+    </script>
+</body>
+
+</html>
